@@ -182,10 +182,15 @@ def update_hive_question(id: str):
 @questions_bp.route("/hive/<string:id>", methods=['DELETE', 'OPTIONS'])
 def delete_hive_question(id: str):
     if request.method == 'OPTIONS': return '', 204
-    """Elimina la asignación de una pregunta a una colmena usando su UUID"""
+    """
+    Quita la asignación de una pregunta a una colmena usando su UUID.
+    Por defecto la desactiva (soft-delete). Con ?permanent=true la elimina
+    físicamente junto con sus respuestas de monitoreo.
+    """
     try:
+        permanent = request.args.get('permanent', 'false').lower() in ('1', 'true', 'yes')
         use_case = current_app.container.delete_hive_question_use_case()
-        success = use_case.execute(UUID(id))
+        success = use_case.execute(UUID(id), permanent=permanent)
         
         if not success:
             return jsonify({"message": "Hive question assignment not found"}), HTTPStatus.NOT_FOUND
@@ -332,8 +337,20 @@ def sync_hives_from_apiary(apiary_id: str):
 
     try:
         apiary_uuid = UUID(apiary_id)
+
+        # Opcional: {"question_ids": [...]} limita la propagación a esas
+        # preguntas del apiario (p. ej. las recién creadas). Así no se vuelven
+        # a crear asignaciones que el usuario eliminó definitivamente.
+        body = request.get_json(silent=True) or {}
+        raw_ids = body.get('question_ids')
+        only_question_ids = None
+        if raw_ids is not None:
+            if not isinstance(raw_ids, list):
+                return jsonify({"message": "question_ids debe ser una lista"}), HTTPStatus.BAD_REQUEST
+            only_question_ids = {UUID(str(q)) for q in raw_ids}
+
         use_case = current_app.container.sync_apiary_hive_questions_use_case()
-        results = use_case.execute(apiary_uuid)
+        results = use_case.execute(apiary_uuid, only_question_ids=only_question_ids)
 
         return jsonify({
             "message": "Sincronización completada",

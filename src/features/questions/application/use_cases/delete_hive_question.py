@@ -4,21 +4,26 @@ from src.features.questions.application.interfaces.repositories.question_reposit
 
 class DeleteHiveQuestion:
     """
-    Desactiva (soft-delete) la asignación de una pregunta a una colmena.
+    Quita la asignación de una pregunta a una colmena.
 
-    En lugar de eliminar físicamente el registro de `hive_questions`, marca
-    `is_active = False`. De esta forma la pregunta deja de aparecer en el
-    monitoreo de Maya (que solo trae las activas), pero el registro se conserva
-    y puede reactivarse más adelante sin perder el histórico ni la configuración.
+    - permanent=False (por defecto): soft-delete, marca `is_active = False`.
+      La pregunta deja de aparecer en el monitoreo de Maya (que solo trae las
+      activas), pero el registro se conserva y puede reactivarse.
+    - permanent=True: elimina físicamente el registro de `hive_questions`.
+      Por el ForeignKey con ondelete='CASCADE' también se eliminan las
+      respuestas de monitoreo asociadas a esa asignación.
     """
 
     def __init__(self, question_repository: QuestionRepository):
         self.question_repository = question_repository
 
-    def execute(self, hive_question_id: UUID) -> bool:
+    def execute(self, hive_question_id: UUID, permanent: bool = False) -> bool:
         entity = self.question_repository.get_hive_question_by_id(hive_question_id)
         if not entity:
             return False
+
+        if permanent:
+            return self.question_repository.delete_hive_question(hive_question_id)
 
         # Ya está desactivada: no hay nada que hacer, pero la operación es exitosa.
         if entity.is_active is False:
