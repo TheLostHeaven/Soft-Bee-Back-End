@@ -182,10 +182,15 @@ def update_hive_question(id: str):
 @questions_bp.route("/hive/<string:id>", methods=['DELETE', 'OPTIONS'])
 def delete_hive_question(id: str):
     if request.method == 'OPTIONS': return '', 204
-    """Elimina la asignación de una pregunta a una colmena usando su UUID"""
+    """
+    Quita la asignación de una pregunta a una colmena usando su UUID.
+    Por defecto la desactiva (soft-delete). Con ?permanent=true la elimina
+    físicamente junto con sus respuestas de monitoreo.
+    """
     try:
+        permanent = request.args.get('permanent', 'false').lower() in ('1', 'true', 'yes')
         use_case = current_app.container.delete_hive_question_use_case()
-        success = use_case.execute(UUID(id))
+        success = use_case.execute(UUID(id), permanent=permanent)
         
         if not success:
             return jsonify({"message": "Hive question assignment not found"}), HTTPStatus.NOT_FOUND
@@ -227,25 +232,37 @@ def sync_hive_questions(hive_id: str):
         existing_hive_questions = question_repo.get_hive_questions_by_hive_id(hive_uuid)
         existing_apiary_question_ids = {hq.apiary_question_id for hq in existing_hive_questions}
 
-        # 1. Eliminar asignaciones cuya pregunta del apiario fue desactivada o eliminada
+        # 1. Desactivar (soft-delete) asignaciones cuya pregunta del apiario
+        #    fue desactivada o eliminada. No se borra el registro para
+        #    conservar el histórico y permitir reactivarlas después.
         for hq in existing_hive_questions:
-            if hq.apiary_question_id not in active_apiary_question_ids:
-                question_repo.delete_hive_question(hq.id)
+            if hq.apiary_question_id not in active_apiary_question_ids and hq.is_active:
+                hq.is_active = False
+                question_repo.update_hive_question(hq)
 
-        # 2. Agregar preguntas activas del apiario que no estén asignadas
+        # 2. Agregar/reactivar preguntas activas del apiario según su asignación
+        existing_by_apiary_q = {hq.apiary_question_id: hq for hq in existing_hive_questions}
         max_order = max((hq.display_order for hq in existing_hive_questions), default=0)
         new_hive_questions = []
         for aq in apiary_questions:
-            if aq.is_active and aq.id not in existing_apiary_question_ids:
+            if not aq.is_active:
+                continue
+            existing_hq = existing_by_apiary_q.get(aq.id)
+            if existing_hq is None:
+                # No asignada aún: crear nueva
                 max_order += 1
-                hq = HiveQuestion(
+                new_hive_questions.append(HiveQuestion(
                     id=uuid4(),
                     hive_id=hive_uuid,
                     apiary_question_id=aq.id,
                     display_order=max_order,
                     is_active=True
-                )
-                new_hive_questions.append(hq)
+                ))
+            elif not existing_hq.is_active:
+                # Existe pero fue desactivada por una desactivación previa del
+                # apiario: reactivarla en vez de crear un duplicado.
+                existing_hq.is_active = True
+                question_repo.update_hive_question(existing_hq)
 
         if new_hive_questions:
             question_repo.create_hive_questions_batch(new_hive_questions)
@@ -320,8 +337,20 @@ def sync_hives_from_apiary(apiary_id: str):
 
     try:
         apiary_uuid = UUID(apiary_id)
+
+        # Opcional: {"question_ids": [...]} limita la propagación a esas
+        # preguntas del apiario (p. ej. las recién creadas). Así no se vuelven
+        # a crear asignaciones que el usuario eliminó definitivamente.
+        body = request.get_json(silent=True) or {}
+        raw_ids = body.get('question_ids')
+        only_question_ids = None
+        if raw_ids is not None:
+            if not isinstance(raw_ids, list):
+                return jsonify({"message": "question_ids debe ser una lista"}), HTTPStatus.BAD_REQUEST
+            only_question_ids = {UUID(str(q)) for q in raw_ids}
+
         use_case = current_app.container.sync_apiary_hive_questions_use_case()
-        results = use_case.execute(apiary_uuid)
+        results = use_case.execute(apiary_uuid, only_question_ids=only_question_ids)
 
         return jsonify({
             "message": "Sincronización completada",

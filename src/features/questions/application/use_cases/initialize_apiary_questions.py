@@ -113,8 +113,16 @@ class InitializeApiaryQuestions:
             }
         ]
         
+        # Evita duplicados: solo se crean las preguntas que el apiario aún no tiene
+        existing_ids = {
+            q.question_id
+            for q in self.question_repository.get_apiary_questions_by_apiary_id(apiary_id)
+        }
+
         apiary_questions = []
         for data in base_questions_data:
+            if data["question_id"] in existing_ids:
+                continue
             aq = ApiaryQuestion(
                 id=uuid4(),
                 apiary_id=apiary_id,
@@ -133,4 +141,7 @@ class InitializeApiaryQuestions:
             )
             apiary_questions.append(aq)
             
+        if not apiary_questions:
+            return []
+
         return self.question_repository.create_apiary_questions_batch(apiary_questions)
