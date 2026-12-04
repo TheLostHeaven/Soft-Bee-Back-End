@@ -1,5 +1,5 @@
 # Usar imagen base de Python
-FROM python:3.11-slim
+FROM python:3.15.2-slim
 
 # Establecer variables de entorno para optimización
 ENV PYTHONUNBUFFERED=1 \
